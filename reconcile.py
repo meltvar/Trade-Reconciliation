@@ -25,7 +25,7 @@ not just when the script ran.
 
 import sqlite3
 import uuid
-from datetime import date
+from datetime import date, timedelta
 
 
 def _new_break_id():
@@ -128,14 +128,25 @@ def run_reconciliation(db_path="recon.db"):
                   (conf["confirm_id"],))
         total_breaks += 1
 
-    # Update age_days on every break using today's date
-    c.execute("""
-        UPDATE breaks
-        SET age_days = CAST(
-            julianday('2026-03-31') - julianday(detected_date)
-        AS INTEGER)
-        WHERE resolved = 0
-    """)
+    # Update age_days on every break, counted in business days.
+    # Calendar day difference skips weekends in trade dates, so a break from
+    # last Friday would appear 4 calendar days old instead of 2. Business day
+    # counting keeps the aging buckets meaningful.
+    breaks_to_age = c.execute(
+        "SELECT break_id, detected_date FROM breaks WHERE resolved = 0"
+    ).fetchall()
+
+    today_date = date(2026, 3, 31)
+    for brk in breaks_to_age:
+        detected = date.fromisoformat(brk[1])
+        biz_days = 0
+        cursor_date = detected
+        while cursor_date < today_date:
+            cursor_date += timedelta(days=1)
+            if cursor_date.weekday() < 5:   # Mon–Fri only
+                biz_days += 1
+        c.execute("UPDATE breaks SET age_days = ? WHERE break_id = ?",
+                  (biz_days, brk[0]))
 
     conn.commit()
     conn.close()
